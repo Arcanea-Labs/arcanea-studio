@@ -1,85 +1,79 @@
 # Arcanea Studio Router
 
-Provider-agnostic dispatcher for the four studios (Image / Video / LipSync / Cinema). Muapi is the default; Gemini NB2 is live for image workflows; Fal and Replicate are stubs.
+Provider-agnostic dispatcher for the four studios (Image / Video / LipSync / Cinema). Muapi is the default; Cloudflare Workers AI, Gemini NB2, Fal.ai, and Replicate are wired behind the same `ArcaneaStudioRouter` surface.
 
 ## Files
 
 | Path | Role |
 |---|---|
 | `types.js` | `ProviderId`, `TaskClass`, settings shape, labels |
-| `index.js` | `ArcaneaStudioRouter`, provider dispatch, logging, fallback |
-| `providers/muapi.js` | Muapi transport — extracted verbatim from the original `MuapiClient`. Default for every task. |
-| `providers/gemini.js` | Google `gemini-3.1-flash-image-preview` (NB2). Real t2i + i2i; throws `NotSupported` on video. |
-| `providers/stub.js` | Template for Fal / Replicate (NotImplemented until wired). |
+| `index.js` | `ArcaneaStudioRouter`, provider dispatch, settings helpers, upload fallback |
+| `pricing.js` | `PROVIDER_CAPABILITIES`, `PRICING_OBSERVED_ON`, fail-closed `estimateJobCost()` |
+| `providers/muapi.js` | Muapi transport — default for every task |
+| `providers/cloudflare.js` | Cloudflare Workers AI REST adapter (`flux-1-schnell`, `flux-2-dev`, `flux-2-klein-9b/4b`, `lucid-origin`, `phoenix-1.0`) |
+| `providers/fal.js` | Fal.ai BYOK queue adapter (`queue.fal.run`) |
+| `providers/replicate.js` | Replicate BYOK REST adapter (`api.replicate.com/v1`) |
+| `providers/gemini.js` | Google `gemini-3.1-flash-image-preview` (NB2) adapter |
 
 ## How dispatch resolves
 
 ```
-params.provider                              1. per-call override
+params.provider                                1. per-call override
   ↓
-localStorage 'arcanea.router' .taskMap[x]    2. per-task override
+localStorage 'arcanea.router' .taskMap[x]      2. per-task override
   ↓
-localStorage 'arcanea.router' .activeProvider 3. current global pick
+localStorage 'arcanea.router' .activeProvider  3. current global pick
   ↓
-DEFAULT_PROVIDER = 'muapi'                   4. safety net
+DEFAULT_PROVIDER = 'muapi'                     4. safety net
 ```
 
 Every dispatch logs `[Router] <task> -> <provider>` so the console shows routing in real time.
 
-## Activating Gemini NB2
+## Using Cloudflare Workers AI (Startup Credits)
+
+Configure via the in-app **Settings** modal or `localStorage`:
 
 ```js
-// 1) Set the key
-localStorage.setItem('gemini_key', 'AIza...your key...');
+localStorage.setItem('cloudflare_account_id', '<your-cloudflare-account-id>');
+localStorage.setItem('cloudflare_api_token', '<your-workers-ai-token>');
 
-// 2a) Globally prefer Gemini for image tasks:
+// Recommended: route Image generation to Cloudflare while keeping Muapi for Video:
 localStorage.setItem(
   'arcanea.router',
   JSON.stringify({
-    activeProvider: 'muapi', // keep muapi as fallback for video
+    activeProvider: 'muapi',
     taskMap: {
-      'image.t2i': 'gemini',
-      'image.i2i': 'gemini',
+      'image.t2i': 'cloudflare',
+      'image.i2i': 'cloudflare',
     },
   }),
 );
-
-// 2b) Or flip globally (video calls will throw — see below):
-localStorage.setItem(
-  'arcanea.router',
-  JSON.stringify({ activeProvider: 'gemini', taskMap: {} }),
-);
-
-// 3) Reload the page. Next image generation prints:
-//    [Router] image.t2i -> gemini
-//    [Gemini] -> https://generativelanguage.googleapis.com/...
 ```
 
 ## Provider capability matrix
 
-| Task | muapi | gemini | fal | replicate |
-|---|---|---|---|---|
-| image.t2i | ✅ | ✅ | stub | stub |
-| image.i2i | ✅ | ✅ | stub | stub |
-| video.t2v | ✅ | ❌ throws | stub | stub |
-| video.i2v | ✅ | ❌ throws | stub | stub |
-| video.v2v | ✅ | ❌ throws | stub | stub |
-| video.lipsync | ✅ | ❌ throws | stub | stub |
-| file.upload | ✅ | → falls back to muapi | stub | stub |
+| Task | muapi | cloudflare | gemini | fal | replicate |
+|---|---|---|---|---|---|
+| `image.t2i` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `image.i2i` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `video.t2v` | ✅ | ❌ throws | ❌ throws | ✅ | ✅ |
+| `video.i2v` | ✅ | ❌ throws | ❌ throws | ✅ | ✅ |
+| `video.v2v` | ✅ | ❌ throws | ❌ throws | ❌ throws | ❌ throws |
+| `video.lipsync` | ✅ | ❌ throws | ❌ throws | ✅ | ❌ throws |
+| `file.upload` | ✅ | → falls back to muapi | → falls back to muapi | → falls back to muapi | ✅ |
 
-Routing rule: set `taskMap['video.*'] = 'muapi'` whenever `activeProvider` is `gemini`, or leave `activeProvider = 'muapi'` and override only the image tasks (recommended).
+Routing rule: keep `activeProvider = 'muapi'` and set `taskMap['image.t2i']` / `taskMap['image.i2i']` to `'cloudflare'`, `'gemini'`, `'fal'`, or `'replicate'` so video & upload workflows continue working seamlessly.
+
+## Fail-closed cost estimation
+
+`estimateJobCost({ provider, model, width, height, steps, numImages })` in `pricing.js` returns `{ known: true, usd, ... }` only for models with verified unit pricing recorded on `PRICING_OBSERVED_ON`. All other models return `{ known: false, usd: null, reason }` rather than fabricating numbers.
 
 ## Per-call override
 
-Studios can force a provider for a single call without touching settings:
-
 ```js
-muapi.generateImage({ prompt: 'cosmic octopus', provider: 'gemini' });
+muapi.generateImage({
+  prompt: 'cosmic observatory under twin moons',
+  model: '@cf/black-forest-labs/flux-1-schnell',
+  provider: 'cloudflare',
+});
 ```
-
-## Adding a provider
-
-1. Implement a class with the interface: `generateImage`, `generateVideo`, `generateI2I`, `generateI2V`, `processV2V`, `processLipSync`, `uploadFile`, `getDimensionsFromAR`.
-2. Register it in `index.js` inside `this.providers = {...}`.
-3. Add a label to `PROVIDER_LABELS` in `types.js`.
-4. Document activation in this README.
