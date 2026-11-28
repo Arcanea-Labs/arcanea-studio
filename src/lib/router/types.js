@@ -3,16 +3,16 @@
  *
  * The router mirrors MuapiClient's method surface so the four studios
  * (Image / Video / LipSync / Cinema) can swap providers at runtime
- * without UI changes. Muapi stays the default; Fal / Gemini (NB2) /
- * Replicate slots plug in behind the same interface.
+ * without UI changes. Muapi stays the default; Cloudflare Workers AI,
+ * Fal, Gemini (NB2), and Replicate plug in behind the same interface.
  */
 
 /**
- * @typedef {'muapi' | 'fal' | 'gemini' | 'replicate'} ProviderId
+ * @typedef {'muapi' | 'cloudflare' | 'fal' | 'gemini' | 'replicate'} ProviderId
  *
  * @typedef {Object} RouterSettings
  * @property {ProviderId} activeProvider           Provider used for the next call.
- * @property {Record<ProviderId,string>} keys      API keys keyed by provider.
+ * @property {Record<ProviderId,string>} [keys]    API keys keyed by provider.
  * @property {Record<string,ProviderId>} taskMap   Override: taskClass -> provider.
  *
  * @typedef {'image.t2i' | 'image.i2i' | 'video.t2v' | 'video.i2v'
@@ -32,6 +32,7 @@ export const DEFAULT_PROVIDER = 'muapi';
 
 export const PROVIDER_LABELS = {
     muapi: 'Muapi.ai (200+ models)',
+    cloudflare: 'Cloudflare Workers AI (FLUX / Leonardo — Credits Eligible)',
     fal: 'Fal.ai (editorial + FLUX Pro)',
     gemini: 'Google Nano Banana 2 (fast iteration)',
     replicate: 'Replicate (fine-tuned + Wan video)',

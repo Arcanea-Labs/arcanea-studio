@@ -16,40 +16,114 @@
  *  visualize routing in real time.
  */
 
-import { DEFAULT_PROVIDER, TASK_CLASSES } from './types.js';
+import { DEFAULT_PROVIDER, PROVIDER_LABELS, TASK_CLASSES } from './types.js';
 import { MuapiProvider } from './providers/muapi.js';
 import { GeminiProvider } from './providers/gemini.js';
-import { StubProvider } from './providers/stub.js';
+import { FalProvider } from './providers/fal.js';
+import { ReplicateProvider } from './providers/replicate.js';
+import { CloudflareWorkersAIProvider } from './providers/cloudflare.js';
+import { PROVIDER_CAPABILITIES, PRICING_OBSERVED_ON, estimateJobCost } from './pricing.js';
 
-const SETTINGS_KEY = 'arcanea.router';
+export const SETTINGS_KEY = 'arcanea.router';
 
-function readSettings() {
+function getDefaultStorage() {
     try {
-        const raw = localStorage.getItem(SETTINGS_KEY);
+        return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+function readSettings(storage = getDefaultStorage()) {
+    try {
+        if (!storage) return { activeProvider: DEFAULT_PROVIDER, taskMap: {} };
+        const raw = storage.getItem(SETTINGS_KEY);
         if (!raw) return { activeProvider: DEFAULT_PROVIDER, taskMap: {} };
         const parsed = JSON.parse(raw);
         return {
-            activeProvider: parsed.activeProvider || DEFAULT_PROVIDER,
-            taskMap: parsed.taskMap || {},
+            activeProvider: parsed?.activeProvider || DEFAULT_PROVIDER,
+            taskMap: parsed?.taskMap && typeof parsed.taskMap === 'object' ? parsed.taskMap : {},
         };
     } catch {
         return { activeProvider: DEFAULT_PROVIDER, taskMap: {} };
     }
 }
 
+function writeSettings(nextSettings, storage = getDefaultStorage()) {
+    const normalized = {
+        activeProvider: nextSettings?.activeProvider || DEFAULT_PROVIDER,
+        taskMap: nextSettings?.taskMap && typeof nextSettings.taskMap === 'object' ? nextSettings.taskMap : {},
+    };
+    if (storage) {
+        storage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
+    }
+    return normalized;
+}
+
+function createDefaultMuapiProvider() {
+    // `MuapiProvider` reads `import.meta.env.DEV` in its constructor, which is defined in Vite
+    // browser/Electron builds but undefined in plain Node test runners.
+    if (typeof import.meta !== 'undefined' && import.meta.env !== undefined) {
+        return new MuapiProvider();
+    }
+    const fallbackDims = {
+        '1:1': { width: 1024, height: 1024 },
+        '16:9': { width: 1344, height: 768 },
+        '9:16': { width: 768, height: 1344 },
+        '4:3': { width: 1152, height: 896 },
+        '3:4': { width: 896, height: 1152 },
+        '21:9': { width: 1536, height: 640 },
+    };
+    const requireViteEnv = (method) => {
+        throw new Error(`MuapiProvider.${method} requires Vite import.meta.env or an injected mock provider.`);
+    };
+    return {
+        id: 'muapi',
+        label: 'Muapi.ai',
+        getDimensionsFromAR: (ar) => fallbackDims[ar] || fallbackDims['1:1'],
+        generateImage: async () => requireViteEnv('generateImage'),
+        generateVideo: async () => requireViteEnv('generateVideo'),
+        generateI2I: async () => requireViteEnv('generateI2I'),
+        generateI2V: async () => requireViteEnv('generateI2V'),
+        processV2V: async () => requireViteEnv('processV2V'),
+        processLipSync: async () => requireViteEnv('processLipSync'),
+        uploadFile: async () => requireViteEnv('uploadFile'),
+        pollForResult: async () => requireViteEnv('pollForResult'),
+    };
+}
+
 export class ArcaneaStudioRouter {
-    constructor() {
+    constructor(options = {}) {
+        this.storage = options.storage !== undefined ? options.storage : getDefaultStorage();
+        const custom = options.providers || {};
         this.providers = {
-            muapi: new MuapiProvider(),
-            gemini: new GeminiProvider(),
-            fal: new StubProvider('fal', 'Fal.ai'),
-            replicate: new StubProvider('replicate', 'Replicate'),
+            muapi: custom.muapi || createDefaultMuapiProvider(),
+            cloudflare: custom.cloudflare || new CloudflareWorkersAIProvider(options.cloudflare),
+            gemini: custom.gemini || new GeminiProvider(),
+            fal: custom.fal || new FalProvider(options.fal),
+            replicate: custom.replicate || new ReplicateProvider(options.replicate),
         };
+    }
+
+    getSettings() {
+        return readSettings(this.storage);
+    }
+
+    saveSettings(nextSettings) {
+        return writeSettings(nextSettings, this.storage);
+    }
+
+    getCapabilities() {
+        return PROVIDER_CAPABILITIES;
+    }
+
+    estimateCost(params) {
+        return estimateJobCost(params);
     }
 
     _pick(taskClass, override) {
         if (override && this.providers[override]) return this.providers[override];
-        const settings = readSettings();
+        const settings = this.getSettings();
         const mapped = settings.taskMap[taskClass];
         if (mapped && this.providers[mapped]) return this.providers[mapped];
         const active = settings.activeProvider;
@@ -87,7 +161,14 @@ export class ArcaneaStudioRouter {
         return this.providers[DEFAULT_PROVIDER].pollForResult(requestId, key, maxAttempts, interval);
     }
 
-    getDimensionsFromAR(ar) { return this.providers[DEFAULT_PROVIDER].getDimensionsFromAR(ar); }
+    getDimensionsFromAR(ar, providerOverride) {
+        const provider = this._pick(TASK_CLASSES.IMAGE_T2I, providerOverride);
+        if (typeof provider?.getDimensionsFromAR === 'function') {
+            return provider.getDimensionsFromAR(ar);
+        }
+        return this.providers[DEFAULT_PROVIDER].getDimensionsFromAR(ar);
+    }
 }
 
+export { PROVIDER_LABELS, PRICING_OBSERVED_ON, PROVIDER_CAPABILITIES, estimateJobCost };
 export const router = new ArcaneaStudioRouter();
